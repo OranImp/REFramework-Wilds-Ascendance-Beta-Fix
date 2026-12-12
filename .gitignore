@@ -1,0 +1,10 @@
+*.dll
+*.exe
+*.pdb
+*.zip
+*.7z
+build/
+release-staging/
+.vs/
+.vscode/
+__pycache__/
