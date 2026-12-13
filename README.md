@@ -2,10 +2,21 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Upstream: praydog/REFramework](https://img.shields.io/badge/Upstream-praydog%2FREFramework-blue)](https://github.com/praydog/REFramework)
+[![Status: Fixed upstream](https://img.shields.io/badge/Status-Fixed%20upstream%20%2F%20%E4%B8%8A%E6%B8%B8%E5%B7%B2%E4%BF%AE%E5%A4%8D-brightgreen)](#7-上游修复对照--upstream-fix)
+
+> ## ✅ 状态 / Status（2026-12-13 更新）：上游已修复，本仓库转入归档维护
+>
+> **praydog/REFramework 已合并等价修复**，并随 **Nightly 01471（`8dc5fef4`）** 发布：
+>
+> - 修复提交：[`a94e6d7f`](https://github.com/praydog/REFramework/commit/a94e6d7f) — *Hooks: UpdateTransform could hook an unrelated function in the MH Wilds beta*（2026-12-12，仅改 `src/mods/Hooks.cpp`，+34 / −5）
+> - 首个包含该修复的构建：[`nightly-01471`](https://github.com/praydog/REFramework-nightly/releases)，基线 `8dc5fef4b7dd53d30543c7df84d231e776b5e518`（2026-12-13）
+> - 上游采用的方案与本仓库的补丁**不同且更稳健**（语义校验替代特征码调序），详见 [第 7 节](#7-上游修复对照--upstream-fix)
+>
+> **新用户请直接使用官方 Nightly 01471 或更新版本，不要使用本仓库的预编译包。** 本仓库继续保留，作为问题复现记录与最小补丁的存档。
 
 > **Important / 重要声明**  
 > This repository provides an **unofficial, temporary compatibility patch and prebuilt release** based on [**praydog/REFramework**](https://github.com/praydog/REFramework) for **Monster Hunter Wilds: Ascendance Beta** (`v1.110.2.0`, TDB `81`).  
-> 本仓库为基于 [**praydog/REFramework**](https://github.com/praydog/REFramework) 编译的**非官方临时兼容修复版本**。待官方仓库合并修复并发布新版 Nightly 后，建议直接切换回官方 [REFramework-nightly](https://github.com/praydog/REFramework-nightly)。
+> 本仓库为基于 [**praydog/REFramework**](https://github.com/praydog/REFramework) 编译的**非官方临时兼容修复版本**。官方已于 **2026-12-12** 合并等价修复并随 **Nightly 01471** 发布，**请直接切换回官方 [REFramework-nightly](https://github.com/praydog/REFramework-nightly)**；本仓库的预编译包自此仅作历史存档。
 
 ---
 
@@ -119,3 +130,65 @@ cmake --build build --config Release --target REFramework -- /m
 - **上游官方 Nightly**：[praydog/REFramework-nightly](https://github.com/praydog/REFramework-nightly)
 - **相关上游 Issue**：[praydog/REFramework#1914](https://github.com/praydog/REFramework/issues/1914)
 - **开源协议 / License**：本项目与上游一致，采用 **[MIT License](LICENSE)**（`Copyright (c) 2019 praydog`）。
+
+---
+
+## 7. 上游修复对照 / Upstream Fix
+
+`praydog/REFramework` 已在 [`a94e6d7f`](https://github.com/praydog/REFramework/commit/a94e6d7f) 中修复同一问题，**但采用的方案与本仓库的补丁不同，且更稳健**。
+
+### 7.1 本仓库方案：调整特征码顺序
+
+仅交换 `Hooks::hook_update_transform()` 中两条特征码的匹配顺序，让更精确的一条先命中（2 行改动）：
+
+```diff
++ { "31 D2 41 ? F8 E8 ? ? ? ? B8 01 00 00 00 F0", 6 },
+  { "31 D2 41 ? F8 E8 ? ? ? ? EB", 6 },
+```
+
+### 7.2 上游方案：语义校验 + 遍历全部候选
+
+保留原有顺序，为 pattern 增加 `in_index_loop` 标志，并在扫描时对每个候选做结构校验 —— 命中点之后（允许跨过一条短 `jmp`）必须是 `mov eax, 1` / `lock xadd`，否则跳过该候选并继续扫描下一个：
+
+```cpp
+{ "31 D2 41 ? F8 E8 ? ? ? ? EB", 6, true },                 // MHWILDS/TDB74+
+{ "31 D2 41 ? F8 E8 ? ? ? ? B8 01 00 00 00 F0", 6, true },  // MHS3/TDB82+
+```
+
+```cpp
+const auto continues_index_loop = [](uintptr_t after_call) {
+    auto p = (const uint8_t*)after_call;
+    if (p[0] == 0xEB) p += 2 + (int8_t)p[1];
+    constexpr std::array<uint8_t, 8> mov_eax_1_lock_xadd{ 0xB8,0x01,0x00,0x00,0x00,0xF0,0x0F,0xC1 };
+    return std::equal(mov_eax_1_lock_xadd.begin(), mov_eax_1_lock_xadd.end(), p);
+};
+```
+
+### 7.3 差异与取舍
+
+| 对比项 | 本仓库（特征码调序） | 上游（语义校验） |
+|---|---|---|
+| 改动量 | 2 行 | +34 / −5 |
+| 失效条件 | 未来出现新的、排序更靠前的误匹配即再次失效 | 只要目标函数仍处在 transform job 循环内即有效 |
+| 候选处理 | 首个命中即采用 | 逐个校验，全部不合法才报错 |
+| 可观测性 | 无额外日志 | 拒绝候选时打印 `Skipping UpdateTransform candidate ...` |
+
+结论：上游校验的是结构性质而非特征串的具体度，对本作之外的同类误匹配同样具备防护作用。**建议使用官方版本。**
+
+### 7.4 如何确认官方版本已包含该修复
+
+在游戏根目录的 `re2_framework_log.txt` 中检索：
+
+```powershell
+Select-String -Path .\re2_framework_log.txt -Pattern 'UpdateTransform|Skipping UpdateTransform'
+```
+
+- 出现 `Skipping UpdateTransform candidate ...: the call at ... is not in the transform job loop` → 修复生效（本仓库的预编译包不会打印该行，因为它靠排序未扫到该候选）
+- 随后一行 `UpdateTransform: <地址>` → 实际 hook 地址；减去模块基址应等于 RVA `0x5309b60`（误匹配位置为 `0x1fc020`）
+- 或直接查看游戏根目录 `reframework_revision.txt`，内容为 `8dc5fef4b7dd53d30543c7df84d231e776b5e518` 或更新，即为含修复版本
+
+### 7.5 上游相关记录
+
+- 修复提交：[`a94e6d7f`](https://github.com/praydog/REFramework/commit/a94e6d7f)（2026-12-12）
+- 首个包含该修复的构建：[`nightly-01471`](https://github.com/praydog/REFramework-nightly/releases)（`8dc5fef4`，2026-12-13）
+- 上游 Issue：[praydog/REFramework#1914](https://github.com/praydog/REFramework/issues/1914)（截至本文更新仍为 open，但代码已修复）
